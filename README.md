@@ -1,261 +1,107 @@
-# Directory Watcher with Signal-Based Notifications
+# py-vault-watchdir
 
-A robust Python directory watcher that monitors filesystem changes and emits signals for different event types using psygnal and watchdog.
+[![CI](https://github.com/vaultecki/py-vault-watchdir/actions/workflows/ci.yml/badge.svg)](https://github.com/vaultecki/py-vault-watchdir/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-## Features
+Watch a directory and get a signal for every file or folder that is created, modified, deleted or moved.
 
-- **Signal-Based Architecture**: Uses psygnal for loose coupling between file events and handlers
-- **Comprehensive Event Handling**: Monitors file/directory creation, modification, deletion, and moves
-- **Resource Management**: Proper cleanup with context manager support
-- **Thread-Safe**: Built on watchdog's Observer pattern
-- **Error Handling**: Graceful error handling and logging
-- **Type Hints**: Full type annotation for better IDE support
-- **Recursive Watching**: Optional recursive directory monitoring
+A small wrapper around [watchdog](https://github.com/gorakhargosh/watchdog) (filesystem events) and [psygnal](https://github.com/pyapp-kit/psygnal) (signals and callbacks): connect a function to the event you care about instead of subclassing an event handler.
 
 ## Installation
 
-### Prerequisites
-
-- Python 3.7 or higher
-
-### Install Dependencies
+Requires Python 3.10 or newer. The package is not on PyPI; install it from GitHub:
 
 ```bash
-pip install .
+pip install git+https://github.com/vaultecki/py-vault-watchdir.git
 ```
 
-For development (linting with ruff, running tests with pytest):
+To pin a release, append its tag, e.g. `...py-vault-watchdir.git@v0.1.0`.
 
-```bash
-pip install -e ".[dev]"
-```
-
-## Usage
-
-### Basic Usage
+## Quick start
 
 ```python
 from watch_directory_change import VaultWatch
 
-# Create watcher instance
-watch = VaultWatch("/path/to/watch")
-
-# Define callback function
-def on_file_created(path):
-    print(f"New file created: {path}")
-
-# Connect callback to signal
-watch.event_handler.create_signal.connect(on_file_created)
-
-# Start watching
-watch.start()
-
-# ... do your work ...
-
-# Stop watching
-watch.stop()
-```
-
-### Context Manager (Recommended)
-
-```python
-from watch_directory_change import VaultWatch
-
-def handle_creation(path):
+def on_created(path):
     print(f"Created: {path}")
 
-def handle_modification(path):
-    print(f"Modified: {path}")
-
-# Automatic cleanup with context manager
-with VaultWatch("/path/to/watch") as watch:
-    watch.event_handler.create_signal.connect(handle_creation)
-    watch.event_handler.change_signal.connect(handle_modification)
-    
-    # Watcher is running here
-    # ... do your work ...
-    
-# Watcher is automatically stopped here
-```
-
-### Non-Recursive Watching
-
-```python
-# Watch only the specified directory, not subdirectories
-watch = VaultWatch("/path/to/watch", recursive=False)
-```
-
-## Available Signals
-
-### File Events
-- `create_signal` - File created
-- `change_signal` - File modified
-- `delete_signal` - File deleted
-- `move_signal` - File moved (emits tuple: `(src_path, dest_path)`)
-
-### Directory Events
-- `dir_create_signal` - Directory created
-- `dir_change_signal` - Directory modified
-- `dir_delete_signal` - Directory deleted
-- `dir_move_signal` - Directory moved (emits tuple: `(src_path, dest_path)`)
-
-## Examples
-
-### Example 1: Simple File Monitor
-
-```python
-from watch_directory_change import VaultWatch
-import time
-
-def log_change(path):
-    print(f"File changed: {path}")
-
-watch = VaultWatch("/tmp/myfiles")
-watch.event_handler.change_signal.connect(log_change)
-watch.start()
-
-try:
-    while True:
-        time.sleep(1)
-except KeyboardInterrupt:
-    watch.stop()
-```
-
-### Example 2: Multiple Event Handlers
-
-```python
-from watch_directory_change import VaultWatch
-
-def on_create(path):
-    print(f"✓ Created: {path}")
-
-def on_modify(path):
-    print(f"✎ Modified: {path}")
-
-def on_delete(path):
-    print(f"✗ Deleted: {path}")
-
-def on_move(paths):
+def on_moved(paths):
     src, dest = paths
-    print(f"→ Moved: {src} → {dest}")
+    print(f"Moved: {src} -> {dest}")
 
-with VaultWatch("/home/user/documents") as watch:
-    # Connect all handlers
-    watch.event_handler.create_signal.connect(on_create)
-    watch.event_handler.change_signal.connect(on_modify)
-    watch.event_handler.delete_signal.connect(on_delete)
-    watch.event_handler.move_signal.connect(on_move)
-    
-    input("Press Enter to stop watching...\n")
+watch = VaultWatch("/path/to/watch")
+watch.event_handler.create_signal.connect(on_created)
+watch.event_handler.move_signal.connect(on_moved)
+
+with watch:  # starts here, stops when the block ends
+    input("Watching. Press Enter to stop...\n")
 ```
 
-### Example 3: Directory-Specific Monitoring
+Connect callbacks before starting the watcher so that no early events are missed.
 
-```python
-from watch_directory_change import VaultWatch
+Without a context manager, call `watch.start()` and `watch.stop()` yourself. A stopped watcher can be started again.
 
-def on_dir_created(path):
-    print(f"New directory: {path}")
-    # Perform some action when a new directory is created
+## Signals
 
-with VaultWatch("/project/src") as watch:
-    watch.event_handler.dir_create_signal.connect(on_dir_created)
-    input("Monitoring directories. Press Enter to exit...\n")
-```
+All signals live on `watch.event_handler`:
 
-## API Reference
+| Event    | Files           | Directories         | Callback argument       |
+|----------|-----------------|---------------------|-------------------------|
+| Created  | `create_signal` | `dir_create_signal` | `path`                  |
+| Modified | `change_signal` | `dir_change_signal` | `path`                  |
+| Deleted  | `delete_signal` | `dir_delete_signal` | `path`                  |
+| Moved    | `move_signal`   | `dir_move_signal`   | `(src_path, dest_path)` |
+
+Paths are strings. A move is passed as **one** tuple, not as two arguments.
+
+## API
 
 ### `VaultWatch(watch_directory, recursive=True)`
 
-Main watcher class.
+Raises `ValueError` if the path does not exist or is not a directory. Pass `recursive=False` to ignore events inside subdirectories.
 
-**Parameters:**
-- `watch_directory` (str): Path to the directory to watch
-- `recursive` (bool, optional): Watch subdirectories recursively. Default: True
+| Member              | Description                                                         |
+|---------------------|---------------------------------------------------------------------|
+| `start()`           | Start watching. Does nothing if already started.                    |
+| `stop(timeout=5.0)` | Stop watching, waiting up to `timeout` seconds for the thread to end. |
+| `is_running()`      | `True` while the watcher is active.                                 |
+| `event_handler`     | The `Handler` instance that holds the signals.                      |
 
-**Raises:**
-- `ValueError`: If the directory doesn't exist or is not a directory
+## Good to know
 
-**Methods:**
-- `start()`: Start watching the directory
-- `stop(timeout=5.0)`: Stop watching with optional timeout
-- `is_running()`: Check if watcher is currently active
-
-### `Handler`
-
-Event handler class with signals.
-
-**Signals:**
-- File signals: `create_signal`, `change_signal`, `delete_signal`, `move_signal`
-- Directory signals: `dir_create_signal`, `dir_change_signal`, `dir_delete_signal`, `dir_move_signal`
-
-## Running the Demo
-
-The module includes a built-in demo that creates temporary files and monitors them:
-
-```bash
-python watch_directory_change.py
-```
+- **Callbacks run on the watcher's background thread.** Keep them short, and hand work over to your main thread if you update a GUI or other code that is not thread-safe. Calling `stop()` from a callback is fine.
+- **Exceptions in callbacks are logged, not raised.** The watcher keeps running, but callbacks connected after the failing one are skipped for that event.
+- **Bound methods are held by weak reference** (psygnal's default). Keep the object alive for as long as you want its method to be called.
+- **One action can cause several events.** Saving a file often emits more than one `change_signal`, and the exact events depend on the operating system and editor. Debounce if you need to.
+- **Large trees can hit system limits.** On Linux, recursive watching uses one inotify watch per directory; use `recursive=False` or raise `fs.inotify.max_user_watches` if you run out.
 
 ## Logging
 
-The module uses Python's built-in logging. To adjust the log level:
+The module logs to `watch_directory_change` and is silent until you configure logging:
 
 ```python
 import logging
 
-# Set to DEBUG to see all events
-logging.getLogger('watch_directory_change').setLevel(logging.DEBUG)
-
-# Set to WARNING to see only warnings and errors
-logging.getLogger('watch_directory_change').setLevel(logging.WARNING)
+logging.basicConfig(level=logging.INFO)
+logging.getLogger("watch_directory_change").setLevel(logging.DEBUG)  # log every event
 ```
 
-## Error Handling
+## Development
 
-The watcher includes comprehensive error handling:
+```bash
+git clone https://github.com/vaultecki/py-vault-watchdir.git
+cd py-vault-watchdir
+pip install -e ".[dev]"
 
-- Directory validation on initialization
-- Graceful observer shutdown
-- Exception handling in event callbacks
-- Timeout handling for stop operations
+ruff check .
+mypy
+pytest
+```
 
-## Technical Details
+Run `python watch_directory_change.py` for a short demo in a temporary directory.
 
-- Built on `watchdog` for cross-platform filesystem monitoring
-- Uses `psygnal` for event emission and callback management
-- Thread-safe operation using watchdog's Observer pattern
-- Proper resource cleanup with context manager protocol
-
-## Common Issues
-
-### Watcher doesn't detect changes immediately
-
-Some operating systems batch filesystem events. Small delays (0.1-0.5s) are normal.
-
-### Observer thread doesn't stop
-
-Check that you're calling `stop()` and not forcefully killing the process. The default timeout is 5 seconds.
-
-### High CPU usage
-
-Watching very large directory trees recursively can be resource-intensive. Consider:
-- Using `recursive=False` if you don't need subdirectory monitoring
-- Implementing filtering logic in your callbacks
-- Watching specific subdirectories instead of root directories
+Issues and pull requests are welcome.
 
 ## License
 
-- Copyright [2025] [ecki]
-- SPDX-License-Identifier: Apache-2.0
-
-- This project is provided as-is for educational and commercial use.
-
-## Contributing
-
-Suggestions and improvements are welcome!
-
-## Dependencies
-
-- `watchdog>=5.0.3` - Cross-platform filesystem event monitoring
-- `psygnal>=0.9.0` - Signal/slot implementation for Python
+[Apache-2.0](LICENSE). Copyright 2025 ecki.

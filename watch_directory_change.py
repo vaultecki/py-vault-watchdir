@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """
-Improved Directory Watcher with better error handling and resource management
+Directory watcher that emits psygnal signals for filesystem events
 """
 import logging
 import time
 from pathlib import Path
-from threading import Event
+from threading import current_thread
 from typing import Optional
 
 import watchdog.events
@@ -103,7 +103,6 @@ class VaultWatch:
         self.recursive = recursive
         self.observer: Optional[BaseObserver] = None
         self.event_handler = Handler()
-        self._stop_event = Event()
         self._started = False
 
         logger.info(f"VaultWatch initialized for: {self.directory}")
@@ -115,22 +114,30 @@ class VaultWatch:
             return
 
         try:
-            self.observer = watchdog.observers.Observer()
-            self.observer.schedule(
+            observer = watchdog.observers.Observer()
+            observer.schedule(
                 self.event_handler,
                 str(self.directory),
                 recursive=self.recursive
             )
-            self.observer.start()
+            # Set state first: a callback may call stop() as soon as the thread runs
+            self.observer = observer
             self._started = True
+            observer.start()
             logger.info(f"Started watching: {self.directory}")
         except Exception as e:
+            self.observer = None
+            self._started = False
             logger.error(f"Failed to start watcher: {e}")
             raise
 
     def stop(self, timeout: float = 5.0):
         """
         Stop watching the directory
+
+        Safe to call from a signal callback. Callbacks run on the observer
+        thread, which cannot wait for itself, so in that case this returns
+        immediately and the thread exits once the callback has finished.
 
         :param timeout: Maximum time to wait for observer to stop
         """
@@ -139,15 +146,17 @@ class VaultWatch:
             return
 
         logger.info("Stopping watcher...")
-        self._stop_event.set()
 
         if self.observer:
             self.observer.stop()
-            self.observer.join(timeout=timeout)
-            if self.observer.is_alive():
-                logger.warning("Observer thread did not stop gracefully")
+            if self.observer is current_thread():
+                logger.info("Observer will stop after the current callback")
             else:
-                logger.info("Observer stopped successfully")
+                self.observer.join(timeout=timeout)
+                if self.observer.is_alive():
+                    logger.warning("Observer thread did not stop gracefully")
+                else:
+                    logger.info("Observer stopped successfully")
 
         self._started = False
 
