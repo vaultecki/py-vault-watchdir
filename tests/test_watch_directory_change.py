@@ -72,6 +72,56 @@ class TestVaultWatchLifecycle:
             assert watch.is_running() is True
         assert watch.is_running() is False
 
+    def test_can_restart_after_stop(self, tmp_path):
+        watch = VaultWatch(str(tmp_path))
+        received = []
+        watch.event_handler.create_signal.connect(received.append)
+        with watch:
+            pass
+        with watch:
+            (tmp_path / "after_restart.txt").write_text("content")
+            assert wait_until(lambda: len(received) > 0)
+
+    def test_stop_from_callback(self, tmp_path):
+        watch = VaultWatch(str(tmp_path))
+        errors = []
+
+        def stop_watcher(path):
+            try:
+                watch.stop()
+            except Exception as e:
+                errors.append(e)
+
+        watch.event_handler.create_signal.connect(stop_watcher)
+        watch.start()
+        observer = watch.observer
+        (tmp_path / "trigger.txt").write_text("content")
+
+        assert wait_until(lambda: not observer.is_alive())
+        assert errors == []
+        assert watch.is_running() is False
+
+        # The watcher must be usable again afterwards.
+        watch.start()
+        assert watch.is_running() is True
+        watch.stop()
+
+    def test_failed_start_leaves_watcher_stopped(self, tmp_path, monkeypatch):
+        class BrokenObserver:
+            def schedule(self, *args, **kwargs):
+                raise OSError("cannot watch")
+
+        watch = VaultWatch(str(tmp_path))
+        with monkeypatch.context() as m:
+            m.setattr("watchdog.observers.Observer", BrokenObserver)
+            with pytest.raises(OSError):
+                watch.start()
+        assert watch.observer is None
+        assert watch.is_running() is False
+
+        with watch:
+            assert watch.is_running() is True
+
 
 class TestHandlerSignals:
     def test_file_create_signal(self, tmp_path):
